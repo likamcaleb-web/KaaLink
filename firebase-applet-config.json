@@ -1,0 +1,12 @@
+{
+  "projectId": "infra-sphinx-bdrm3",
+  "appId": "1:776867759589:web:cc01753ab911e4e60e1b0c",
+  "apiKey": "AIzaSyD3OKu36x4vn9p0AA50xQnRL6Q-ETHs69s",
+  "authDomain": "infra-sphinx-bdrm3.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-9c02463c-554b-4683-ad88-450092db25d5",
+  "storageBucket": "infra-sphinx-bdrm3.firebasestorage.app",
+  "messagingSenderId": "776867759589",
+  "measurementId": "",
+  "oAuthClientId": "776867759589-31k8u5eg7tr4m3s7gqdkf2305lpvkcrv.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

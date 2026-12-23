@@ -1,0 +1,6 @@
+{
+  "name": "KaaLink",
+  "description": "Life in your residence, connected. Student residence experience and hostel management platform for private student residences around the University of Nairobi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

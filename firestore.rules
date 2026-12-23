@@ -1,0 +1,1476 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Helpers
+    // ------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isActiveAccount() {
+      return isVerified() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active'
+      );
+    }
+
+    function platformAdminDocPath(uid) {
+      return /databases/$(database)/documents/platformAdmins/$(uid);
+    }
+
+    function isPlatformAdmin() {
+      return isActiveAccount() && (
+        ('email' in request.auth.token &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'likamcaleb@gmail.com') ||
+        (exists(platformAdminDocPath(request.auth.uid)) &&
+          (!('active' in get(platformAdminDocPath(request.auth.uid)).data) ||
+           get(platformAdminDocPath(request.auth.uid)).data.active == true))
+      );
+    }
+
+    function staffPath(residenceId) {
+      return /databases/$(database)/documents/staff/$(residenceId + '_' + request.auth.uid);
+    }
+
+    function isResidenceOwner(residenceId) {
+      return isActiveAccount() && isValidId(residenceId) && (
+        (exists(staffPath(residenceId)) &&
+          get(staffPath(residenceId)).data.active == true &&
+          get(staffPath(residenceId)).data.role == 'residence_owner') ||
+        (exists(/databases/$(database)/documents/residences/$(residenceId)) &&
+          get(/databases/$(database)/documents/residences/$(residenceId)).data.ownerUid == request.auth.uid)
+      );
+    }
+
+    function isResidenceManager(residenceId) {
+      return isActiveAccount() && isValidId(residenceId) && (
+        (exists(staffPath(residenceId)) &&
+          get(staffPath(residenceId)).data.active == true &&
+          get(staffPath(residenceId)).data.role in ['residence_owner', 'residence_admin']) ||
+        (exists(/databases/$(database)/documents/residences/$(residenceId)) &&
+          get(/databases/$(database)/documents/residences/$(residenceId)).data.ownerUid == request.auth.uid)
+      );
+    }
+
+    function isResidenceStaff(residenceId) {
+      return isActiveAccount() &&
+        isValidId(residenceId) &&
+        exists(staffPath(residenceId)) &&
+        get(staffPath(residenceId)).data.active == true &&
+        get(staffPath(residenceId)).data.role in ['caretaker', 'residence_admin', 'residence_owner'];
+    }
+
+    function isResidenceOperational(residenceId) {
+      return isValidId(residenceId) &&
+        exists(/databases/$(database)/documents/residences/$(residenceId)) &&
+        get(/databases/$(database)/documents/residences/$(residenceId)).data.active == true &&
+        (!('verificationStatus' in get(/databases/$(database)/documents/residences/$(residenceId)).data) ||
+         get(/databases/$(database)/documents/residences/$(residenceId)).data.verificationStatus == 'approved') &&
+        (!('operatingStatus' in get(/databases/$(database)/documents/residences/$(residenceId)).data) ||
+         get(/databases/$(database)/documents/residences/$(residenceId)).data.operatingStatus == 'active');
+    }
+
+    function isResidenceOperationalAfter(residenceId) {
+      return isValidId(residenceId) &&
+        existsAfter(/databases/$(database)/documents/residences/$(residenceId)) &&
+        getAfter(/databases/$(database)/documents/residences/$(residenceId)).data.active == true &&
+        (!('verificationStatus' in getAfter(/databases/$(database)/documents/residences/$(residenceId)).data) ||
+         getAfter(/databases/$(database)/documents/residences/$(residenceId)).data.verificationStatus == 'approved') &&
+        (!('operatingStatus' in getAfter(/databases/$(database)/documents/residences/$(residenceId)).data) ||
+         getAfter(/databases/$(database)/documents/residences/$(residenceId)).data.operatingStatus == 'active');
+    }
+
+    function isResidenceNotPermanentlyClosed(residenceId) {
+      return isValidId(residenceId) &&
+        exists(/databases/$(database)/documents/residences/$(residenceId)) &&
+        (!('operatingStatus' in get(/databases/$(database)/documents/residences/$(residenceId)).data) ||
+         get(/databases/$(database)/documents/residences/$(residenceId)).data.operatingStatus != 'permanently_closed');
+    }
+
+    function isNotStudentOnlyAccount() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) || (
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.membershipStatus in ['none', 'rejected'] &&
+        (!('accountType' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType != 'student')
+      );
+    }
+
+    function membershipPath(residenceId) {
+      return /databases/$(database)/documents/memberships/$(residenceId + '_' + request.auth.uid);
+    }
+
+    function isApprovedResident(residenceId) {
+      return isActiveAccount() &&
+        isValidId(residenceId) &&
+        exists(membershipPath(residenceId)) &&
+        get(membershipPath(residenceId)).data.status == 'approved';
+    }
+
+    // Strict residence read isolation: Platform Admins have NO implicit access to private residence ops
+    function hasResidenceReadAccess(residenceId) {
+      return isResidenceStaff(residenceId) || isApprovedResident(residenceId);
+    }
+
+    function moderationStatePath(residenceId) {
+      return /databases/$(database)/documents/communityModerationStates/$(residenceId + '_' + request.auth.uid);
+    }
+
+    function isCommunityAllowedToPost(residenceId) {
+      return !exists(moderationStatePath(residenceId)) || (
+        (!('isMutedPermanently' in get(moderationStatePath(residenceId)).data) ||
+         get(moderationStatePath(residenceId)).data.isMutedPermanently == false) &&
+        (!('restrictedUntil' in get(moderationStatePath(residenceId)).data) ||
+         get(moderationStatePath(residenceId)).data.restrictedUntil <= request.time)
+      );
+    }
+
+    function isAnonymousAuthorOwner(targetId) {
+      return isValidId(targetId) &&
+        exists(/databases/$(database)/documents/communityAuthorRecords/$(targetId)) &&
+        get(/databases/$(database)/documents/communityAuthorRecords/$(targetId)).data.authorUid == request.auth.uid;
+    }
+
+    function isValidArrayOfStrings(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'membershipStatus', 'themePreference', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'course', 'yearOfStudy',
+          'activeResidenceId', 'activeResidenceName', 'activeRoomNumber',
+          'membershipStatus', 'accountStatus', 'accountType', 'deletedAt',
+          'themePreference', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        (!('course' in data) || (data.course is string && data.course.size() <= 120)) &&
+        (!('yearOfStudy' in data) || (data.yearOfStudy is string && data.yearOfStudy.size() <= 32)) &&
+        (!('activeResidenceId' in data) || (data.activeResidenceId is string && data.activeResidenceId.size() <= 128)) &&
+        (!('activeResidenceName' in data) || (data.activeResidenceName is string && data.activeResidenceName.size() <= 120)) &&
+        (!('activeRoomNumber' in data) || (data.activeRoomNumber is string && data.activeRoomNumber.size() <= 24)) &&
+        data.membershipStatus in ['none', 'pending', 'approved', 'rejected', 'suspended'] &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended', 'deleted']) &&
+        (!('accountType' in data) || data.accountType in ['student', 'residence_applicant', 'staff', 'platform_admin']) &&
+        (!('deletedAt' in data) || data.deletedAt is timestamp) &&
+        data.themePreference in ['light', 'dark', 'system'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'notifyAnnouncements', 'notifyMaintenance', 'notifyDeliveries', 'notifyCommunity', 'pushEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'universityId', 'emergencyContactName', 'emergencyContactPhone', 'notifyAnnouncements', 'notifyMaintenance', 'notifyDeliveries', 'notifyCommunity', 'pushEnabled', 'fcmToken', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 48)) &&
+        (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 80)) &&
+        (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 32)) &&
+        data.notifyAnnouncements is bool &&
+        data.notifyMaintenance is bool &&
+        data.notifyDeliveries is bool &&
+        data.notifyCommunity is bool &&
+        data.pushEnabled is bool &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'active', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('active' in data) || data.active is bool) &&
+        (!('assignedBy' in data) || isValidId(data.assignedBy)) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidResidence(data) {
+      return data.keys().hasAll(['id', 'name', 'area', 'city', 'address', 'totalRooms', 'occupiedRooms', 'active', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'area', 'city', 'address', 'description', 'propertyType',
+          'contactPhone', 'contactEmail', 'ownerName', 'buildingCount', 'buildings',
+          'totalRooms', 'occupiedRooms', 'totalBedCapacity', 'facilities', 'active',
+          'verificationStatus', 'operatingStatus', 'inactivityReason', 'inactiveSince',
+          'reminder30SentAt', 'reminder90SentAt', 'reminder150SentAt', 'closureEligibleAt',
+          'finalNoticeSentAt', 'closureGraceDeadline', 'closedAt', 'closedBy',
+          'closureReason', 'retentionHoldUntil', 'pendingReactivationRequestedAt',
+          'reactivationNotes', 'ownershipTransferredAt', 'suspensionReason',
+          'ownerUid', 'registrationId', 'approvedBy', 'approvedAt',
+          'suspendedBy', 'suspendedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.area is string && data.area.size() >= 2 && data.area.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+        data.address is string && data.address.size() >= 3 && data.address.size() <= 180 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('propertyType' in data) || (data.propertyType is string && data.propertyType.size() <= 80)) &&
+        (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 32)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 80)) &&
+        (!('buildingCount' in data) || (data.buildingCount is int && data.buildingCount >= 1 && data.buildingCount <= 50)) &&
+        (!('buildings' in data) || isValidArrayOfStrings(data.buildings, 50)) &&
+        data.totalRooms is int && data.totalRooms >= 1 && data.totalRooms <= 5000 &&
+        data.occupiedRooms is int && data.occupiedRooms >= 0 && data.occupiedRooms <= data.totalRooms &&
+        (!('totalBedCapacity' in data) || (data.totalBedCapacity is int && data.totalBedCapacity >= 1 && data.totalBedCapacity <= 20000)) &&
+        (!('facilities' in data) || isValidArrayOfStrings(data.facilities, 30)) &&
+        data.active is bool &&
+        (!('verificationStatus' in data) || data.verificationStatus in ['pending', 'approved', 'rejected', 'suspended', 'info_requested']) &&
+        (!('operatingStatus' in data) || data.operatingStatus in ['active', 'temporarily_inactive', 'pending_reactivation', 'permanently_closed']) &&
+        (!('inactivityReason' in data) || (data.inactivityReason is string && data.inactivityReason.size() <= 400)) &&
+        (!('inactiveSince' in data) || data.inactiveSince is timestamp) &&
+        (!('reminder30SentAt' in data) || data.reminder30SentAt is timestamp) &&
+        (!('reminder90SentAt' in data) || data.reminder90SentAt is timestamp) &&
+        (!('reminder150SentAt' in data) || data.reminder150SentAt is timestamp) &&
+        (!('closureEligibleAt' in data) || data.closureEligibleAt is timestamp) &&
+        (!('finalNoticeSentAt' in data) || data.finalNoticeSentAt is timestamp) &&
+        (!('closureGraceDeadline' in data) || data.closureGraceDeadline is timestamp) &&
+        (!('closedAt' in data) || data.closedAt is timestamp) &&
+        (!('closedBy' in data) || (data.closedBy is string && data.closedBy.size() <= 128)) &&
+        (!('closureReason' in data) || (data.closureReason is string && data.closureReason.size() <= 400)) &&
+        (!('retentionHoldUntil' in data) || data.retentionHoldUntil is timestamp) &&
+        (!('pendingReactivationRequestedAt' in data) || data.pendingReactivationRequestedAt is timestamp) &&
+        (!('reactivationNotes' in data) || (data.reactivationNotes is string && data.reactivationNotes.size() <= 400)) &&
+        (!('ownershipTransferredAt' in data) || data.ownershipTransferredAt is timestamp) &&
+        (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 300)) &&
+        isValidId(data.ownerUid) &&
+        (!('registrationId' in data) || (data.registrationId is string && data.registrationId.size() <= 128)) &&
+        (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128)) &&
+        (!('approvedAt' in data) || data.approvedAt is timestamp) &&
+        (!('suspendedBy' in data) || (data.suspendedBy is string && data.suspendedBy.size() <= 128)) &&
+        (!('suspendedAt' in data) || data.suspendedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidResidenceRegistration(data) {
+      return data.keys().hasAll([
+          'applicantUid', 'applicantEmail', 'ownerName', 'ownerPhone', 'ownerRoleTitle',
+          'residenceName', 'propertyType', 'area', 'city', 'address',
+          'contactPhone', 'contactEmail', 'buildingCount', 'buildings',
+          'approximateRooms', 'totalBedCapacity', 'facilities', 'description',
+          'supportingInfo', 'status', 'history', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'applicantUid', 'applicantEmail', 'ownerName', 'ownerPhone', 'ownerRoleTitle',
+          'residenceName', 'propertyType', 'area', 'city', 'address', 'locationNotes',
+          'contactPhone', 'contactEmail', 'buildingCount', 'buildings',
+          'approximateRooms', 'totalBedCapacity', 'facilities', 'description',
+          'supportingInfo', 'supportingDocUrls', 'status', 'reviewerUid',
+          'reviewerName', 'reviewedAt', 'approvedAt', 'rejectedAt',
+          'reviewNotes', 'approvedResidenceId', 'history',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.applicantUid) &&
+        data.applicantEmail is string && data.applicantEmail.size() >= 3 && data.applicantEmail.size() <= 160 &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 80 &&
+        data.ownerPhone is string && data.ownerPhone.size() >= 6 && data.ownerPhone.size() <= 32 &&
+        data.ownerRoleTitle is string && data.ownerRoleTitle.size() >= 2 && data.ownerRoleTitle.size() <= 80 &&
+        data.residenceName is string && data.residenceName.size() >= 2 && data.residenceName.size() <= 120 &&
+        data.propertyType is string && data.propertyType.size() >= 2 && data.propertyType.size() <= 80 &&
+        data.area is string && data.area.size() >= 2 && data.area.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+        data.address is string && data.address.size() >= 3 && data.address.size() <= 180 &&
+        (!('locationNotes' in data) || (data.locationNotes is string && data.locationNotes.size() <= 300)) &&
+        data.contactPhone is string && data.contactPhone.size() >= 6 && data.contactPhone.size() <= 32 &&
+        data.contactEmail is string && data.contactEmail.size() >= 3 && data.contactEmail.size() <= 160 &&
+        data.buildingCount is int && data.buildingCount >= 1 && data.buildingCount <= 50 &&
+        isValidArrayOfStrings(data.buildings, 50) &&
+        data.approximateRooms is int && data.approximateRooms >= 1 && data.approximateRooms <= 5000 &&
+        data.totalBedCapacity is int && data.totalBedCapacity >= data.approximateRooms && data.totalBedCapacity <= 20000 &&
+        isValidArrayOfStrings(data.facilities, 30) &&
+        data.description is string && data.description.size() >= 15 && data.description.size() <= 1000 &&
+        data.supportingInfo is string && data.supportingInfo.size() >= 10 && data.supportingInfo.size() <= 1000 &&
+        (!('supportingDocUrls' in data) || isValidArrayOfStrings(data.supportingDocUrls, 4)) &&
+        data.status in ['pending', 'approved', 'rejected', 'suspended', 'info_requested'] &&
+        (!('reviewerUid' in data) || (data.reviewerUid is string && data.reviewerUid.size() <= 128)) &&
+        (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 80)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        (!('approvedAt' in data) || data.approvedAt is timestamp) &&
+        (!('rejectedAt' in data) || data.rejectedAt is timestamp) &&
+        (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 600)) &&
+        (!('approvedResidenceId' in data) || (data.approvedResidenceId is string && data.approvedResidenceId.size() <= 128)) &&
+        data.history is list && data.history.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['residenceId', 'roomNumber', 'roomType', 'capacity', 'occupiedCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['residenceId', 'roomNumber', 'block', 'floor', 'roomType', 'capacity', 'occupiedCount', 'status', 'monthlyRentKes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.residenceId) &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 24 &&
+        (!('block' in data) || (data.block is string && data.block.size() <= 32)) &&
+        (!('floor' in data) || (data.floor is string && data.floor.size() <= 24)) &&
+        data.roomType in ['Single Studio', 'Shared Twin', 'Ensuite', 'Bedsitter'] &&
+        data.capacity is int && data.capacity >= 1 && data.capacity <= 10 &&
+        data.occupiedCount is int && data.occupiedCount >= 0 && data.occupiedCount <= data.capacity &&
+        data.status in ['Available', 'Occupied', 'Maintenance'] &&
+        (!('monthlyRentKes' in data) || (data.monthlyRentKes is int && data.monthlyRentKes >= 0 && data.monthlyRentKes <= 500000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembership(data) {
+      return data.keys().hasAll(['uid', 'residenceId', 'studentName', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'residenceId', 'residenceName', 'studentName', 'studentUniversity', 'roomId', 'roomNumber', 'inviteCode', 'status', 'note', 'reviewedBy', 'history', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.residenceId) &&
+        (!('residenceName' in data) || (data.residenceName is string && data.residenceName.size() <= 120)) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        (!('studentUniversity' in data) || (data.studentUniversity is string && data.studentUniversity.size() <= 120)) &&
+        (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 128)) &&
+        (!('roomNumber' in data) || (data.roomNumber is string && data.roomNumber.size() <= 24)) &&
+        (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 40)) &&
+        data.status in ['pending', 'approved', 'rejected', 'suspended'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('history' in data) || (data.history is list && data.history.size() <= 50)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvitationCode(data) {
+      return data.keys().hasAll(['code', 'residenceId', 'residenceName', 'maxUses', 'usesCount', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'residenceId', 'residenceName', 'maxUses', 'usesCount', 'active', 'expiresAt', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 4 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9\\-]+$') &&
+        isValidId(data.residenceId) &&
+        data.residenceName is string && data.residenceName.size() >= 2 && data.residenceName.size() <= 120 &&
+        data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 5000 &&
+        data.usesCount is int && data.usesCount >= 0 && data.usesCount <= data.maxUses &&
+        data.active is bool &&
+        (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['uid', 'residenceId', 'displayName', 'role', 'active', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'residenceId', 'displayName', 'staffEmail', 'role', 'active', 'canPreviewStudent', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.residenceId) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        (!('staffEmail' in data) || (data.staffEmail is string && data.staffEmail.size() <= 160)) &&
+        data.role in ['caretaker', 'residence_admin', 'residence_owner'] &&
+        data.active is bool &&
+        (!('canPreviewStudent' in data) || data.canPreviewStudent is bool) &&
+        isValidId(data.assignedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['residenceId', 'title', 'body', 'category', 'pinned', 'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['residenceId', 'title', 'body', 'category', 'pinned', 'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt']) &&
+        isValidId(data.residenceId) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 5 && data.body.size() <= 2000 &&
+        data.category in ['General', 'Utilities', 'Security', 'Events', 'Urgent'] &&
+        data.pinned is bool &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        data.authorRole in ['caretaker', 'residence_admin', 'residence_owner', 'platform_admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceRequest(data) {
+      return data.keys().hasAll(['residenceId', 'uid', 'studentName', 'roomNumber', 'category', 'title', 'description', 'priority', 'status', 'studentConfirmed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['residenceId', 'uid', 'studentName', 'roomNumber', 'category', 'title', 'description', 'priority', 'status', 'photoUrls', 'assignedStaffUid', 'assignedStaffName', 'publicResponse', 'studentConfirmed', 'createdAt', 'updatedAt']) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.uid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 24 &&
+        data.category in ['Plumbing', 'Electrical', 'Wi-Fi & Network', 'Furniture & Locks', 'Cleaning', 'Other'] &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 1500 &&
+        data.priority in ['Low', 'Normal', 'High', 'Urgent'] &&
+        data.status in ['Submitted', 'Under Review', 'In Progress', 'Resolved', 'Withdrawn'] &&
+        (!('photoUrls' in data) || isValidArrayOfStrings(data.photoUrls, 4)) &&
+        (!('assignedStaffUid' in data) || (data.assignedStaffUid is string && data.assignedStaffUid.size() <= 128)) &&
+        (!('assignedStaffName' in data) || (data.assignedStaffName is string && data.assignedStaffName.size() <= 80)) &&
+        (!('publicResponse' in data) || (data.publicResponse is string && data.publicResponse.size() <= 600)) &&
+        data.studentConfirmed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceUpdate(data) {
+      return data.keys().hasAll(['requestId', 'residenceId', 'authorUid', 'authorName', 'authorRole', 'message', 'isInternal', 'createdAt']) &&
+        data.keys().hasOnly(['requestId', 'requestOwnerUid', 'residenceId', 'authorUid', 'authorName', 'authorRole', 'message', 'statusTo', 'isInternal', 'createdAt']) &&
+        isValidId(data.requestId) &&
+        (!('requestOwnerUid' in data) || isValidId(data.requestOwnerUid)) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        data.authorRole in ['student', 'caretaker', 'residence_admin', 'residence_owner', 'platform_admin'] &&
+        data.message is string && data.message.size() >= 2 && data.message.size() <= 800 &&
+        (!('statusTo' in data) || data.statusTo in ['Submitted', 'Under Review', 'In Progress', 'Resolved', 'Withdrawn']) &&
+        data.isInternal is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCommunityPost(data) {
+      return data.keys().hasAll(['residenceId', 'authorUid', 'authorName', 'title', 'body', 'category', 'pinned', 'reportedCount', 'hiddenByMod', 'commentsCount', 'reactionsCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'residenceId', 'authorUid', 'authorName', 'authorRoom', 'isAnonymous',
+          'authorType', 'title', 'body', 'category', 'pinned', 'reportedCount',
+          'hiddenByMod', 'directedToFixIt', 'fixItTicketId', 'fixItNote',
+          'commentsCount', 'reactionsCount', 'editedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        (!('authorRoom' in data) || (data.authorRoom is string && data.authorRoom.size() <= 24)) &&
+        (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+        (!('authorType' in data) || data.authorType in ['student', 'anonymous', 'management', 'deleted']) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 3 && data.body.size() <= 2000 &&
+        data.category in ['Discussion', 'Study Group', 'Marketplace', 'Lost & Found', 'Question'] &&
+        data.pinned is bool &&
+        data.reportedCount is int && data.reportedCount >= 0 && data.reportedCount <= 10000 &&
+        data.hiddenByMod is bool &&
+        (!('directedToFixIt' in data) || data.directedToFixIt is bool) &&
+        (!('fixItTicketId' in data) || (data.fixItTicketId is string && data.fixItTicketId.size() <= 128)) &&
+        (!('fixItNote' in data) || (data.fixItNote is string && data.fixItNote.size() <= 300)) &&
+        data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 100000 &&
+        data.reactionsCount is int && data.reactionsCount >= 0 && data.reactionsCount <= 100000 &&
+        (!('editedAt' in data) || data.editedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['postId', 'residenceId', 'authorUid', 'authorName', 'authorRole', 'body', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'postId', 'residenceId', 'parentCommentId', 'authorUid', 'authorName',
+          'authorRole', 'isAnonymous', 'authorType', 'reportedCount', 'hiddenByMod',
+          'body', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.postId) &&
+        isValidId(data.residenceId) &&
+        (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128)) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        data.authorRole in ['student', 'caretaker', 'residence_admin', 'residence_owner', 'platform_admin'] &&
+        (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+        (!('authorType' in data) || data.authorType in ['student', 'anonymous', 'management', 'deleted']) &&
+        (!('reportedCount' in data) || (data.reportedCount is int && data.reportedCount >= 0 && data.reportedCount <= 10000)) &&
+        (!('hiddenByMod' in data) || data.hiddenByMod is bool) &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityAuthorRecord(data) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'residenceId', 'authorUid', 'authorName', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'targetType', 'targetId', 'residenceId', 'authorUid', 'authorName', 'authorRoom', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.targetType in ['post', 'comment'] &&
+        isValidId(data.targetId) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        (!('authorRoom' in data) || (data.authorRoom is string && data.authorRoom.size() <= 24)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCommunityModerationState(data) {
+      return data.keys().hasAll(['id', 'residenceId', 'uid', 'warningCount', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'residenceId', 'uid', 'displayName', 'warningCount', 'lastWarningNote', 'restrictedUntil', 'isMutedPermanently', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.uid) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        data.warningCount is int && data.warningCount >= 0 && data.warningCount <= 1000 &&
+        (!('lastWarningNote' in data) || (data.lastWarningNote is string && data.lastWarningNote.size() <= 300)) &&
+        (!('restrictedUntil' in data) || data.restrictedUntil is timestamp) &&
+        (!('isMutedPermanently' in data) || data.isMutedPermanently is bool) &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccountDeletionRequest(data) {
+      return data.keys().hasAll(['id', 'uid', 'userRoleAtDeletion', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'userRoleAtDeletion', 'status', 'blockingResidenceIds', 'anonymisedItemsCount', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.userRoleAtDeletion is string && data.userRoleAtDeletion.size() >= 2 && data.userRoleAtDeletion.size() <= 48 &&
+        data.status in ['completed', 'blocked_sole_owner'] &&
+        (!('blockingResidenceIds' in data) || isValidArrayOfStrings(data.blockingResidenceIds, 50)) &&
+        (!('anonymisedItemsCount' in data) || (data.anonymisedItemsCount is int && data.anonymisedItemsCount >= 0 && data.anonymisedItemsCount <= 100000)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReaction(data) {
+      return data.keys().hasAll(['postId', 'residenceId', 'uid', 'type', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'residenceId', 'uid', 'type', 'createdAt']) &&
+        isValidId(data.postId) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.uid) &&
+        data.type in ['like', 'helpful', 'celebrate'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDelivery(data) {
+      return data.keys().hasAll(['residenceId', 'residentUid', 'residentName', 'roomNumber', 'courier', 'description', 'status', 'loggedByUid', 'loggedByName', 'collectedConfirmedByResident', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['residenceId', 'residentUid', 'residentName', 'roomNumber', 'courier', 'trackingRef', 'description', 'status', 'loggedByUid', 'loggedByName', 'collectedConfirmedByResident', 'createdAt', 'updatedAt']) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.residentUid) &&
+        data.residentName is string && data.residentName.size() >= 2 && data.residentName.size() <= 80 &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 24 &&
+        data.courier is string && data.courier.size() >= 2 && data.courier.size() <= 80 &&
+        (!('trackingRef' in data) || (data.trackingRef is string && data.trackingRef.size() <= 64)) &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 240 &&
+        data.status in ['Awaiting Collection', 'Collected'] &&
+        isValidId(data.loggedByUid) &&
+        data.loggedByName is string && data.loggedByName.size() >= 2 && data.loggedByName.size() <= 80 &&
+        data.collectedConfirmedByResident is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['uid', 'type', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'residenceId', 'type', 'title', 'body', 'link', 'read', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        (!('residenceId' in data) || (data.residenceId is string && data.residenceId.size() <= 128)) &&
+        data.type in ['announcement', 'maintenance', 'delivery', 'membership', 'community', 'platform'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 360 &&
+        (!('link' in data) || (data.link is string && data.link.size() <= 160)) &&
+        data.read is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidResidenceSettings(data) {
+      return data.keys().hasAll(['residenceId', 'wifiSsid', 'caretakerName', 'caretakerPhone', 'securityPhone', 'officeHours', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['residenceId', 'wifiSsid', 'wifiPasswordHint', 'wifiScheduleNote', 'caretakerName', 'caretakerPhone', 'securityPhone', 'officeHours', 'rules', 'facilities', 'schedules', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.residenceId) &&
+        data.wifiSsid is string && data.wifiSsid.size() <= 64 &&
+        (!('wifiPasswordHint' in data) || (data.wifiPasswordHint is string && data.wifiPasswordHint.size() <= 120)) &&
+        (!('wifiScheduleNote' in data) || (data.wifiScheduleNote is string && data.wifiScheduleNote.size() <= 240)) &&
+        data.caretakerName is string && data.caretakerName.size() <= 80 &&
+        data.caretakerPhone is string && data.caretakerPhone.size() <= 32 &&
+        data.securityPhone is string && data.securityPhone.size() <= 32 &&
+        data.officeHours is string && data.officeHours.size() <= 120 &&
+        (!('rules' in data) || isValidArrayOfStrings(data.rules, 30)) &&
+        (!('facilities' in data) || isValidArrayOfStrings(data.facilities, 30)) &&
+        (!('schedules' in data) || isValidArrayOfStrings(data.schedules, 30)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['residenceId', 'actorUid', 'actorName', 'action', 'targetCollection', 'targetId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['residenceId', 'actorUid', 'actorName', 'action', 'targetCollection', 'targetId', 'summary', 'createdAt']) &&
+        isValidId(data.residenceId) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 2 && data.actorName.size() <= 80 &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 64 &&
+        isValidId(data.targetId) &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Collections
+    // ------------------------------------------------------------------
+
+    // Users (Display Profile - no PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isPlatformAdmin() ||
+        (existing().activeResidenceId != null && existing().activeResidenceId != '' && isResidenceStaff(existing().activeResidenceId))
+      );
+      allow list: if isSignedIn() && (
+        isPlatformAdmin() ||
+        (resource.data.activeResidenceId != null && resource.data.activeResidenceId != '' && isResidenceStaff(resource.data.activeResidenceId))
+      );
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().membershipStatus in ['none', 'pending'] &&
+        (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
+        (!('accountType' in incoming()) || incoming().accountType in ['student', 'residence_applicant']) &&
+        (!('activeResidenceId' in incoming()) || incoming().activeResidenceId == '') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Platform Admin may only update accountStatus for platform safety governance
+          (isPlatformAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])) ||
+          // Owner editing own profile preferences (cannot change accountStatus or membershipStatus directly)
+          (isActiveAccount() && isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'course', 'yearOfStudy', 'themePreference', 'updatedAt'])) ||
+          // Owner setting initial accountType when upgrading from unset to residence_applicant or student (never staff/platform_admin)
+          (isActiveAccount() && isOwner(userId) &&
+            !('accountType' in existing()) &&
+            incoming().accountType in ['student', 'residence_applicant'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountType', 'updatedAt'])) ||
+          // Owner self-deletion tombstone
+          (isOwner(userId) &&
+            incoming().accountStatus == 'deleted' &&
+            incoming().displayName == 'Deleted Account' &&
+            incoming().membershipStatus == 'none' &&
+            incoming().deletedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountStatus', 'displayName', 'membershipStatus',
+              'activeResidenceId', 'activeResidenceName', 'activeRoomNumber',
+              'course', 'yearOfStudy', 'deletedAt', 'updatedAt'
+            ])) ||
+          // Owner linking a newly submitted pending membership request atomically for an operational residence
+          (isActiveAccount() && isOwner(userId) &&
+            existing().membershipStatus in ['none', 'rejected'] &&
+            incoming().membershipStatus == 'pending' &&
+            isValidId(incoming().activeResidenceId) &&
+            isResidenceOperational(incoming().activeResidenceId) &&
+            existsAfter(/databases/$(database)/documents/memberships/$(incoming().activeResidenceId + '_' + request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeResidenceId', 'activeResidenceName', 'membershipStatus', 'updatedAt'])) ||
+          // Residence manager (owner or residence_admin) updating resident room/membership link
+          (incoming().activeResidenceId != null && incoming().activeResidenceId != '' &&
+            isResidenceManager(incoming().activeResidenceId) &&
+            isResidenceOperational(incoming().activeResidenceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeResidenceId', 'activeResidenceName', 'activeRoomNumber', 'membershipStatus', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Isolated PII (never accessible to Platform Admins; deletable by owner)
+    match /userPrivate/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        (exists(/databases/$(database)/documents/users/$(userId)) &&
+          get(/databases/$(database)/documents/users/$(userId)).data.activeResidenceId != '' &&
+          isResidenceStaff(get(/databases/$(database)/documents/users/$(userId)).data.activeResidenceId))
+      );
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isOwner(userId) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        isActiveAccount() &&
+        isOwner(userId);
+      allow delete: if isValidId(userId) && isVerified() && isOwner(userId);
+    }
+
+    // Platform Admins
+    match /platformAdmins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow create: if isValidId(userId) &&
+        isPlatformAdmin() &&
+        isValidPlatformAdmin(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(userId) &&
+        isPlatformAdmin() &&
+        isValidPlatformAdmin(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow delete: if isValidId(userId) && isPlatformAdmin();
+    }
+
+    // Residences
+    match /residences/{residenceId} {
+      allow get: if isValidId(residenceId) && isSignedIn() && (
+        existing().active == true ||
+        existing().ownerUid == request.auth.uid ||
+        isResidenceStaff(residenceId) ||
+        isPlatformAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.active == true ||
+        resource.data.ownerUid == request.auth.uid ||
+        isPlatformAdmin()
+      );
+      allow create: if isValidId(residenceId) &&
+        isPlatformAdmin() &&
+        isValidResidence(incoming()) &&
+        incoming().id == residenceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(residenceId) &&
+        isValidResidence(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Platform Admin: only governance, suspension, reactivation approval, and 6-month inactivity closure fields
+          (isPlatformAdmin() &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'area', 'city', 'address', 'description', 'propertyType',
+              'contactPhone', 'contactEmail', 'ownerName', 'buildingCount', 'buildings',
+              'totalRooms', 'totalBedCapacity', 'facilities', 'registrationId',
+              'active', 'verificationStatus', 'operatingStatus',
+              'suspensionReason', 'suspendedBy', 'suspendedAt', 'approvedBy', 'approvedAt',
+              'inactiveSince', 'reminder30SentAt', 'reminder90SentAt', 'reminder150SentAt',
+              'closureEligibleAt', 'finalNoticeSentAt', 'closureGraceDeadline',
+              'closedAt', 'closedBy', 'closureReason', 'retentionHoldUntil',
+              'reactivationNotes', 'updatedAt'
+            ])) ||
+          // Residence manager: operational profile edits while residence is active
+          (isResidenceManager(residenceId) &&
+            isResidenceOperational(residenceId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'area', 'city', 'address', 'description', 'propertyType',
+              'contactPhone', 'contactEmail', 'ownerName', 'buildingCount',
+              'buildings', 'totalRooms', 'occupiedRooms', 'totalBedCapacity',
+              'facilities', 'updatedAt'
+            ])) ||
+          // Residence Owner: mark temporarily inactive
+          (isResidenceOwner(residenceId) &&
+            isResidenceNotPermanentlyClosed(residenceId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().operatingStatus == 'temporarily_inactive' &&
+            incoming().active == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'operatingStatus', 'active', 'inactivityReason', 'inactiveSince',
+              'closureEligibleAt', 'updatedAt'
+            ])) ||
+          // Residence Owner: request reactivation while temporarily inactive
+          (isResidenceOwner(residenceId) &&
+            existing().operatingStatus == 'temporarily_inactive' &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().operatingStatus == 'pending_reactivation' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'operatingStatus', 'pendingReactivationRequestedAt', 'reactivationNotes', 'updatedAt'
+            ])) ||
+          // Residence Owner: transfer primary ownership to another active residence_owner
+          (isResidenceOwner(residenceId) &&
+            isResidenceNotPermanentlyClosed(residenceId) &&
+            incoming().ownerUid != existing().ownerUid &&
+            existsAfter(/databases/$(database)/documents/staff/$(residenceId + '_' + incoming().ownerUid)) &&
+            getAfter(/databases/$(database)/documents/staff/$(residenceId + '_' + incoming().ownerUid)).data.role == 'residence_owner' &&
+            getAfter(/databases/$(database)/documents/staff/$(residenceId + '_' + incoming().ownerUid)).data.active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'ownerName', 'ownershipTransferredAt', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(residenceId) && isPlatformAdmin();
+    }
+
+    // Public Residence Onboarding Registrations (blocked for student accounts)
+    match /residenceRegistrations/{registrationId} {
+      allow get: if isValidId(registrationId) && isVerified() && (
+        existing().applicantUid == request.auth.uid ||
+        isPlatformAdmin()
+      );
+      allow list: if isVerified() && (
+        isPlatformAdmin() ||
+        resource.data.applicantUid == request.auth.uid
+      );
+      allow create: if isValidId(registrationId) &&
+        isActiveAccount() &&
+        isNotStudentOnlyAccount() &&
+        isValidResidenceRegistration(incoming()) &&
+        incoming().applicantUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('reviewerUid' in incoming()) &&
+        !('reviewerName' in incoming()) &&
+        !('reviewNotes' in incoming()) &&
+        !('approvedResidenceId' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(registrationId) &&
+        isActiveAccount() &&
+        isValidResidenceRegistration(incoming()) &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isPlatformAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewerUid', 'reviewerName', 'reviewedAt',
+              'approvedAt', 'rejectedAt', 'reviewNotes',
+              'approvedResidenceId', 'history', 'updatedAt'
+            ])) ||
+          (existing().applicantUid == request.auth.uid &&
+            existing().status == 'info_requested' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'ownerPhone', 'ownerRoleTitle', 'residenceName',
+              'propertyType', 'area', 'city', 'address', 'locationNotes',
+              'contactPhone', 'contactEmail', 'buildingCount', 'buildings',
+              'approximateRooms', 'totalBedCapacity', 'facilities', 'description',
+              'supportingInfo', 'supportingDocUrls', 'status', 'history', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(registrationId) && isPlatformAdmin();
+    }
+
+    // Rooms (Strictly residence-isolated)
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && hasResidenceReadAccess(existing().residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(roomId) &&
+        isValidRoom(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isResidenceManager(incoming().residenceId) &&
+        isResidenceOperational(incoming().residenceId);
+      allow update: if isValidId(roomId) &&
+        isValidRoom(incoming()) &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceOperational(existing().residenceId) &&
+        isResidenceManager(existing().residenceId);
+      allow delete: if isValidId(roomId) &&
+        isResidenceManager(existing().residenceId) &&
+        isResidenceOperational(existing().residenceId);
+    }
+
+    // Memberships ({residenceId}_{uid}) (Strictly residence-isolated)
+    match /memberships/{membershipId} {
+      allow get: if isValidId(membershipId) && isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        isResidenceStaff(existing().residenceId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isResidenceStaff(resource.data.residenceId)
+      );
+      allow create: if isValidId(membershipId) &&
+        isActiveAccount() &&
+        isValidMembership(incoming()) &&
+        membershipId == (incoming().residenceId + '_' + request.auth.uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('roomId' in incoming()) &&
+        !('roomNumber' in incoming()) &&
+        !('reviewedBy' in incoming()) &&
+        isResidenceOperational(incoming().residenceId) &&
+        (!('inviteCode' in incoming()) || incoming().inviteCode == '' || (
+          exists(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)) &&
+          get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data.active == true &&
+          get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data.residenceId == incoming().residenceId &&
+          get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data.usesCount < get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data.maxUses &&
+          (!('expiresAt' in get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data) ||
+            get(/databases/$(database)/documents/invitationCodes/$(incoming().inviteCode)).data.expiresAt > request.time)
+        )) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(membershipId) &&
+        isVerified() &&
+        isValidMembership(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isActiveAccount() &&
+            isResidenceManager(existing().residenceId) &&
+            isResidenceOperational(existing().residenceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roomId', 'roomNumber', 'note', 'reviewedBy', 'history', 'updatedAt'])) ||
+          (isOwner(existing().uid) &&
+            incoming().status == 'suspended' &&
+            incoming().studentName == 'Deleted Account' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'studentName', 'note', 'updatedAt']))
+        );
+      allow delete: if isValidId(membershipId) && (
+        (isResidenceManager(existing().residenceId) && isResidenceOperational(existing().residenceId)) ||
+        (isOwner(existing().uid) && existing().status == 'pending')
+      );
+    }
+
+    // Invitation Codes (never allow student list; strictly residence-isolated)
+    match /invitationCodes/{codeId} {
+      allow get: if isValidId(codeId) && isActiveAccount();
+      allow list: if isActiveAccount() && isResidenceManager(resource.data.residenceId);
+      allow create: if isValidId(codeId) &&
+        isValidInvitationCode(incoming()) &&
+        incoming().code == codeId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isResidenceManager(incoming().residenceId) &&
+        isResidenceOperational(incoming().residenceId);
+      allow update: if isValidId(codeId) &&
+        isValidInvitationCode(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceOperational(existing().residenceId) &&
+        isResidenceManager(existing().residenceId);
+      allow delete: if isValidId(codeId) &&
+        isResidenceManager(existing().residenceId) &&
+        isResidenceOperational(existing().residenceId);
+    }
+
+    // Staff Assignments ({residenceId}_{uid})
+    // Platform Admin may only provision the initial residence_owner doc during onboarding approval batch.
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        isResidenceStaff(existing().residenceId)
+      );
+      allow list: if isVerified() && (
+        resource.data.uid == request.auth.uid ||
+        isResidenceStaff(resource.data.residenceId)
+      );
+      allow create: if isValidId(staffId) &&
+        isValidStaffMember(incoming()) &&
+        staffId == (incoming().residenceId + '_' + incoming().uid) &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (isPlatformAdmin() &&
+            incoming().role == 'residence_owner' &&
+            isResidenceOperationalAfter(incoming().residenceId)) ||
+          (isResidenceNotPermanentlyClosed(incoming().residenceId) &&
+            isResidenceOwner(incoming().residenceId)) ||
+          (isResidenceOperational(incoming().residenceId) &&
+            isResidenceManager(incoming().residenceId) &&
+            incoming().role == 'caretaker')
+        );
+      allow update: if isValidId(staffId) &&
+        isValidStaffMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isResidenceNotPermanentlyClosed(existing().residenceId) &&
+            isResidenceOwner(existing().residenceId)) ||
+          (isResidenceOperational(existing().residenceId) &&
+            isResidenceManager(existing().residenceId) &&
+            existing().role == 'caretaker' &&
+            incoming().role == 'caretaker')
+        );
+      allow delete: if isValidId(staffId) && (
+        (isResidenceOwner(existing().residenceId) && isResidenceOperational(existing().residenceId)) ||
+        (isResidenceManager(existing().residenceId) && isResidenceOperational(existing().residenceId) && existing().role == 'caretaker')
+      );
+    }
+
+    // Official Announcements (Strictly residence-isolated)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && hasResidenceReadAccess(existing().residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isResidenceStaff(incoming().residenceId) &&
+        isResidenceOperational(incoming().residenceId);
+      allow update: if isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceOperational(existing().residenceId) &&
+        isResidenceStaff(existing().residenceId);
+      allow delete: if isValidId(announcementId) &&
+        isResidenceStaff(existing().residenceId) &&
+        isResidenceOperational(existing().residenceId);
+    }
+
+    // FixIt Maintenance Requests (scoped to ticket owner or residence staff)
+    match /maintenanceRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isResidenceStaff(existing().residenceId) ||
+        (isApprovedResident(existing().residenceId) && isOwner(existing().uid))
+      );
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        (isApprovedResident(resource.data.residenceId) && resource.data.uid == request.auth.uid)
+      );
+      allow create: if isValidId(requestId) &&
+        isValidMaintenanceRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Submitted' &&
+        incoming().studentConfirmed == false &&
+        !('assignedStaffUid' in incoming()) &&
+        !('assignedStaffName' in incoming()) &&
+        !('publicResponse' in incoming()) &&
+        isResidenceOperational(incoming().residenceId) &&
+        isApprovedResident(incoming().residenceId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isValidMaintenanceRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceOperational(existing().residenceId) && (
+          (isResidenceStaff(existing().residenceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'assignedStaffUid', 'assignedStaffName', 'publicResponse', 'updatedAt'])) ||
+          (isOwner(existing().uid) &&
+            existing().status in ['Submitted', 'Under Review'] &&
+            incoming().status == 'Withdrawn' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (isOwner(existing().uid) &&
+            existing().status == 'Resolved' &&
+            incoming().studentConfirmed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['studentConfirmed', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // FixIt Maintenance Updates (internal notes hidden from students; scoped to ticket owner or staff)
+    match /maintenanceUpdates/{updateId} {
+      allow get: if isValidId(updateId) && (
+        isResidenceStaff(existing().residenceId) ||
+        (isApprovedResident(existing().residenceId) &&
+          existing().isInternal == false &&
+          get(/databases/$(database)/documents/maintenanceRequests/$(existing().requestId)).data.uid == request.auth.uid)
+      );
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        (isApprovedResident(resource.data.residenceId) &&
+          resource.data.isInternal == false &&
+          (!('requestOwnerUid' in resource.data) || resource.data.requestOwnerUid == request.auth.uid))
+      );
+      allow create: if isValidId(updateId) &&
+        isValidMaintenanceUpdate(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        isResidenceOperational(incoming().residenceId) &&
+        exists(/databases/$(database)/documents/maintenanceRequests/$(incoming().requestId)) &&
+        incoming().createdAt == request.time && (
+          isResidenceStaff(incoming().residenceId) ||
+          (isApprovedResident(incoming().residenceId) &&
+            incoming().isInternal == false &&
+            incoming().authorRole == 'student' &&
+            get(/databases/$(database)/documents/maintenanceRequests/$(incoming().requestId)).data.uid == request.auth.uid &&
+            (!('requestOwnerUid' in incoming()) || incoming().requestOwnerUid == request.auth.uid))
+        );
+      allow update, delete: if false;
+    }
+
+    // Community Posts (Supports named student, isolated anonymous, and Residence Management posts)
+    match /communityPosts/{postId} {
+      allow get: if isValidId(postId) && hasResidenceReadAccess(existing().residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(postId) &&
+        isValidCommunityPost(incoming()) &&
+        incoming().pinned == false &&
+        incoming().reportedCount == 0 &&
+        incoming().hiddenByMod == false &&
+        incoming().commentsCount == 0 &&
+        incoming().reactionsCount == 0 &&
+        isResidenceOperational(incoming().residenceId) &&
+        isCommunityAllowedToPost(incoming().residenceId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          // Approved resident posting with name
+          (isApprovedResident(incoming().residenceId) &&
+            incoming().authorUid == request.auth.uid &&
+            (!('isAnonymous' in incoming()) || incoming().isAnonymous == false) &&
+            (!('authorType' in incoming()) || incoming().authorType == 'student')) ||
+          // Approved resident posting anonymously (public post strips uid & room; writes isolated communityAuthorRecords)
+          (isApprovedResident(incoming().residenceId) &&
+            incoming().isAnonymous == true &&
+            incoming().authorType == 'anonymous' &&
+            incoming().authorUid == 'anonymous' &&
+            incoming().authorName == 'Anonymous Member' &&
+            !('authorRoom' in incoming()) &&
+            existsAfter(/databases/$(database)/documents/communityAuthorRecords/$(postId))) ||
+          // Residence Owner or Residence Admin participating as Residence Management
+          (isResidenceManager(incoming().residenceId) &&
+            incoming().authorUid == request.auth.uid &&
+            incoming().authorType == 'management' &&
+            incoming().authorName == 'Residence Management' &&
+            (!('isAnonymous' in incoming()) || incoming().isAnonymous == false))
+        );
+      allow update: if isValidId(postId) &&
+        isValidCommunityPost(incoming()) &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Account deletion anonymisation by original author (allowed even if residence later paused/closed)
+          ((isOwner(existing().authorUid) ||
+            (existing().isAnonymous == true && isAnonymousAuthorOwner(postId))) &&
+            incoming().authorUid == 'deleted' &&
+            incoming().authorName == 'Deleted Member' &&
+            incoming().authorType == 'deleted' &&
+            incoming().isAnonymous == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'authorType', 'isAnonymous', 'authorRoom', 'updatedAt'])) ||
+          (isResidenceOperational(existing().residenceId) && (
+            // Owner / Residence Admin moderating or replying on community post (cannot alter student post body/title/author)
+            (isResidenceManager(existing().residenceId) &&
+              incoming().authorUid == existing().authorUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'pinned', 'hiddenByMod', 'directedToFixIt', 'fixItTicketId',
+                'fixItNote', 'reportedCount', 'commentsCount', 'updatedAt'
+              ])) ||
+            // Original author editing own post (named, anonymous, or management)
+            ((isOwner(existing().authorUid) ||
+              (existing().isAnonymous == true && isAnonymousAuthorOwner(postId))) &&
+              incoming().authorUid == existing().authorUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'category', 'editedAt', 'updatedAt'])) ||
+            // Approved resident reporting, commenting counter, or reacting
+            (isApprovedResident(existing().residenceId) &&
+              incoming().authorUid == existing().authorUid && (
+                (incoming().diff(existing()).affectedKeys().hasOnly(['reportedCount', 'updatedAt']) && incoming().reportedCount == existing().reportedCount + 1) ||
+                (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']) && (incoming().commentsCount == existing().commentsCount + 1 || (existing().commentsCount > 0 && incoming().commentsCount == existing().commentsCount - 1))) ||
+                (incoming().diff(existing()).affectedKeys().hasOnly(['reactionsCount', 'updatedAt']) && (incoming().reactionsCount == existing().reactionsCount + 1 || incoming().reactionsCount == existing().reactionsCount - 1))
+              ))
+          ))
+        );
+      allow delete: if isValidId(postId) && isResidenceOperational(existing().residenceId) && (
+        isResidenceManager(existing().residenceId) ||
+        isOwner(existing().authorUid) ||
+        (existing().isAnonymous == true && isAnonymousAuthorOwner(postId))
+      );
+    }
+
+    // Community Comments (Supports named, anonymous, and Residence Management replies + comment reporting)
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && hasResidenceReadAccess(existing().residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(commentId) &&
+        isValidComment(incoming()) &&
+        isResidenceOperational(incoming().residenceId) &&
+        isCommunityAllowedToPost(incoming().residenceId) &&
+        exists(/databases/$(database)/documents/communityPosts/$(incoming().postId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('reportedCount' in incoming()) || incoming().reportedCount == 0) &&
+        (!('hiddenByMod' in incoming()) || incoming().hiddenByMod == false) && (
+          // Residence Owner / Admin commenting as Residence Management
+          (isResidenceManager(incoming().residenceId) &&
+            incoming().authorUid == request.auth.uid &&
+            incoming().authorRole in ['residence_owner', 'residence_admin'] &&
+            incoming().authorType == 'management' &&
+            incoming().authorName == 'Residence Management' &&
+            (!('isAnonymous' in incoming()) || incoming().isAnonymous == false)) ||
+          // Approved student named comment
+          (isApprovedResident(incoming().residenceId) &&
+            incoming().authorRole == 'student' &&
+            incoming().authorUid == request.auth.uid &&
+            (!('isAnonymous' in incoming()) || incoming().isAnonymous == false) &&
+            (!('authorType' in incoming()) || incoming().authorType == 'student')) ||
+          // Approved student anonymous comment
+          (isApprovedResident(incoming().residenceId) &&
+            incoming().authorRole == 'student' &&
+            incoming().isAnonymous == true &&
+            incoming().authorType == 'anonymous' &&
+            incoming().authorUid == 'anonymous' &&
+            incoming().authorName == 'Anonymous Member' &&
+            existsAfter(/databases/$(database)/documents/communityAuthorRecords/$(commentId)))
+        );
+      allow update: if isValidId(commentId) &&
+        isValidComment(incoming()) &&
+        incoming().postId == existing().postId &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Account deletion anonymisation by original author
+          ((isOwner(existing().authorUid) ||
+            (existing().isAnonymous == true && isAnonymousAuthorOwner(commentId))) &&
+            incoming().authorUid == 'deleted' &&
+            incoming().authorName == 'Deleted Member' &&
+            incoming().authorType == 'deleted' &&
+            incoming().isAnonymous == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'authorType', 'isAnonymous', 'updatedAt'])) ||
+          (isResidenceOperational(existing().residenceId) && (
+            // Owner / Residence Admin moderating comment (cannot rewrite student text)
+            (isResidenceManager(existing().residenceId) &&
+              incoming().authorUid == existing().authorUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['hiddenByMod', 'reportedCount', 'updatedAt'])) ||
+            // Original author editing own comment body
+            ((isOwner(existing().authorUid) ||
+              (existing().isAnonymous == true && isAnonymousAuthorOwner(commentId))) &&
+              incoming().authorUid == existing().authorUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt'])) ||
+            // Approved resident reporting a comment
+            (isApprovedResident(existing().residenceId) &&
+              incoming().authorUid == existing().authorUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reportedCount', 'updatedAt']) &&
+              ((!('reportedCount' in existing()) && incoming().reportedCount == 1) ||
+               ('reportedCount' in existing() && incoming().reportedCount == existing().reportedCount + 1)))
+          ))
+        );
+      allow delete: if isValidId(commentId) && isResidenceOperational(existing().residenceId) && (
+        isResidenceManager(existing().residenceId) ||
+        isOwner(existing().authorUid) ||
+        (existing().isAnonymous == true && isAnonymousAuthorOwner(commentId))
+      );
+    }
+
+    // Protected Anonymous Author Records (Never readable by other students, caretakers, or Platform Admins)
+    match /communityAuthorRecords/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isOwner(existing().authorUid) ||
+        isResidenceManager(existing().residenceId)
+      );
+      allow list: if isVerified() && (
+        resource.data.authorUid == request.auth.uid ||
+        isResidenceManager(resource.data.residenceId)
+      );
+      allow create: if isValidId(recordId) &&
+        isActiveAccount() &&
+        isValidCommunityAuthorRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().targetId == recordId &&
+        incoming().authorUid == request.auth.uid &&
+        isApprovedResident(incoming().residenceId) &&
+        isResidenceOperational(incoming().residenceId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(recordId) && (
+        isOwner(existing().authorUid) ||
+        (isResidenceManager(existing().residenceId) && isResidenceOperational(existing().residenceId))
+      );
+    }
+
+    // Community Moderation States ({residenceId}_{uid})
+    match /communityModerationStates/{stateId} {
+      allow get: if isValidId(stateId) && (
+        isOwner(existing().uid) ||
+        isResidenceManager(existing().residenceId)
+      );
+      allow list: if isVerified() && (
+        resource.data.uid == request.auth.uid ||
+        isResidenceManager(resource.data.residenceId)
+      );
+      allow create: if isValidId(stateId) &&
+        isValidCommunityModerationState(incoming()) &&
+        stateId == (incoming().residenceId + '_' + incoming().uid) &&
+        incoming().id == stateId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isResidenceManager(incoming().residenceId) &&
+        isResidenceOperational(incoming().residenceId);
+      allow update: if isValidId(stateId) &&
+        isValidCommunityModerationState(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().uid == existing().uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isResidenceManager(existing().residenceId) &&
+        isResidenceOperational(existing().residenceId);
+      allow delete: if isValidId(stateId) && (
+        isOwner(existing().uid) ||
+        (isResidenceManager(existing().residenceId) && isResidenceOperational(existing().residenceId))
+      );
+    }
+
+    // Account Deletion Logs
+    match /accountDeletionRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isOwner(existing().uid) || isPlatformAdmin());
+      allow list: if isVerified() && (
+        isPlatformAdmin() ||
+        resource.data.uid == request.auth.uid
+      );
+      allow create: if isValidId(requestId) &&
+        isVerified() &&
+        isValidAccountDeletionRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Reactions ({postId}_{uid})
+    match /reactions/{reactionId} {
+      allow get: if isValidId(reactionId) && hasResidenceReadAccess(existing().residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(reactionId) &&
+        isValidReaction(incoming()) &&
+        reactionId == (incoming().postId + '_' + request.auth.uid) &&
+        incoming().uid == request.auth.uid &&
+        isResidenceOperational(incoming().residenceId) &&
+        exists(/databases/$(database)/documents/communityPosts/$(incoming().postId)) &&
+        hasResidenceReadAccess(incoming().residenceId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reactionId) && isOwner(existing().uid);
+    }
+
+    // Deliveries (Strictly residence-isolated)
+    match /deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && (
+        isResidenceStaff(existing().residenceId) ||
+        isOwner(existing().residentUid)
+      );
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        resource.data.residentUid == request.auth.uid
+      );
+      allow create: if isValidId(deliveryId) &&
+        isValidDelivery(incoming()) &&
+        incoming().loggedByUid == request.auth.uid &&
+        incoming().status == 'Awaiting Collection' &&
+        incoming().collectedConfirmedByResident == false &&
+        isResidenceOperational(incoming().residenceId) &&
+        isResidenceStaff(incoming().residenceId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(deliveryId) &&
+        isValidDelivery(incoming()) &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().residentUid == existing().residentUid &&
+        incoming().loggedByUid == existing().loggedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceOperational(existing().residenceId) && (
+          isResidenceStaff(existing().residenceId) ||
+          (isOwner(existing().residentUid) &&
+            existing().status == 'Awaiting Collection' &&
+            incoming().status == 'Collected' &&
+            incoming().collectedConfirmedByResident == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'collectedConfirmedByResident', 'updatedAt']))
+        );
+      allow delete: if isValidId(deliveryId) &&
+        isResidenceManager(existing().residenceId) &&
+        isResidenceOperational(existing().residenceId);
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isOwner(existing().uid) || isPlatformAdmin());
+      allow list: if isVerified() && (
+        isPlatformAdmin() ||
+        resource.data.uid == request.auth.uid
+      );
+      allow create: if isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isPlatformAdmin() ||
+          (incoming().residenceId != null && incoming().residenceId != '' && isResidenceStaff(incoming().residenceId) && isResidenceNotPermanentlyClosed(incoming().residenceId)) ||
+          (incoming().uid == request.auth.uid && incoming().type in ['membership', 'platform'])
+        );
+      allow update: if isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isPlatformAdmin() ||
+          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']))
+        );
+      allow delete: if isValidId(notificationId) && (isPlatformAdmin() || isOwner(existing().uid));
+    }
+
+    // Residence Settings (Platform Admin only permitted on initial setup doc creation during approval)
+    match /residenceSettings/{residenceId} {
+      allow get: if isValidId(residenceId) && hasResidenceReadAccess(residenceId);
+      allow list: if isActiveAccount() && (
+        isResidenceStaff(resource.data.residenceId) ||
+        isApprovedResident(resource.data.residenceId)
+      );
+      allow create: if isValidId(residenceId) &&
+        isValidResidenceSettings(incoming()) &&
+        incoming().residenceId == residenceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (isPlatformAdmin() && isResidenceOperationalAfter(residenceId) && !exists(/databases/$(database)/documents/residenceSettings/$(residenceId))) ||
+          (isResidenceManager(residenceId) && isResidenceOperational(residenceId))
+        );
+      allow update: if isValidId(residenceId) &&
+        isValidResidenceSettings(incoming()) &&
+        incoming().residenceId == existing().residenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isResidenceManager(residenceId) &&
+        isResidenceOperational(residenceId);
+      allow delete: if false;
+    }
+
+    // Audit Logs (Append-only; residence operational logs scoped to staff, platform logs to platform admin)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        (existing().residenceId == 'platform' && isPlatformAdmin()) ||
+        (isPlatformAdmin() && existing().targetCollection in ['residences', 'residenceRegistrations', 'users', 'platformAdmins', 'accountDeletionRequests']) ||
+        isResidenceStaff(existing().residenceId)
+      );
+      allow list: if isActiveAccount() && (
+        (isPlatformAdmin() && resource.data.targetCollection in ['residences', 'residenceRegistrations', 'users', 'platformAdmins', 'accountDeletionRequests']) ||
+        (isPlatformAdmin() && resource.data.residenceId == 'platform') ||
+        isResidenceStaff(resource.data.residenceId)
+      );
+      allow create: if isValidId(logId) &&
+        isVerified() &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          isPlatformAdmin() ||
+          (isResidenceStaff(incoming().residenceId) && isResidenceNotPermanentlyClosed(incoming().residenceId)) ||
+          (incoming().targetCollection == 'accountDeletionRequests' && incoming().actorUid == request.auth.uid) ||
+          (incoming().targetCollection == 'residenceRegistrations' &&
+            existsAfter(/databases/$(database)/documents/residenceRegistrations/$(incoming().targetId)) &&
+            getAfter(/databases/$(database)/documents/residenceRegistrations/$(incoming().targetId)).data.applicantUid == request.auth.uid)
+        );
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,567 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII display profile and active residence summary for a KaaLink user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "course": { "type": "string", "maxLength": 120 },
+        "yearOfStudy": { "type": "string", "maxLength": 32 },
+        "activeResidenceId": { "type": "string", "maxLength": 128 },
+        "activeResidenceName": { "type": "string", "maxLength": 120 },
+        "activeRoomNumber": { "type": "string", "maxLength": 24 },
+        "membershipStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected", "suspended"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "deleted"] },
+        "accountType": { "type": "string", "enum": ["student", "residence_applicant", "staff", "platform_admin"] },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "themePreference": { "type": "string", "enum": ["light", "dark", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "membershipStatus", "themePreference", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII and notification preferences accessible only to the user and authorized admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "universityId": { "type": "string", "maxLength": 48 },
+        "emergencyContactName": { "type": "string", "maxLength": 80 },
+        "emergencyContactPhone": { "type": "string", "maxLength": 32 },
+        "notifyAnnouncements": { "type": "boolean" },
+        "notifyMaintenance": { "type": "boolean" },
+        "notifyDeliveries": { "type": "boolean" },
+        "notifyCommunity": { "type": "boolean" },
+        "pushEnabled": { "type": "boolean" },
+        "fcmToken": { "type": "string", "maxLength": 512 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "notifyAnnouncements", "notifyMaintenance", "notifyDeliveries", "notifyCommunity", "pushEnabled", "updatedAt"]
+    },
+    "PlatformAdmin": {
+      "title": "PlatformAdmin",
+      "description": "Trusted marker document granting platform-wide KaaLink governance administration.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Residence": {
+      "title": "Residence",
+      "description": "Verified student hostel or residence property serving students across universities, colleges, and independent accommodation providers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "address": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "propertyType": { "type": "string", "maxLength": 80 },
+        "contactPhone": { "type": "string", "maxLength": 32 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "buildingCount": { "type": "integer" },
+        "buildings": { "type": "array" },
+        "totalRooms": { "type": "integer" },
+        "occupiedRooms": { "type": "integer" },
+        "totalBedCapacity": { "type": "integer" },
+        "facilities": { "type": "array" },
+        "active": { "type": "boolean" },
+        "verificationStatus": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended", "info_requested"] },
+        "operatingStatus": { "type": "string", "enum": ["active", "temporarily_inactive", "pending_reactivation", "permanently_closed"] },
+        "inactivityReason": { "type": "string", "maxLength": 400 },
+        "inactiveSince": { "type": "string", "format": "date-time" },
+        "reminder30SentAt": { "type": "string", "format": "date-time" },
+        "reminder90SentAt": { "type": "string", "format": "date-time" },
+        "reminder150SentAt": { "type": "string", "format": "date-time" },
+        "closureEligibleAt": { "type": "string", "format": "date-time" },
+        "finalNoticeSentAt": { "type": "string", "format": "date-time" },
+        "closureGraceDeadline": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "closedBy": { "type": "string", "maxLength": 128 },
+        "closureReason": { "type": "string", "maxLength": 400 },
+        "retentionHoldUntil": { "type": "string", "format": "date-time" },
+        "pendingReactivationRequestedAt": { "type": "string", "format": "date-time" },
+        "reactivationNotes": { "type": "string", "maxLength": 400 },
+        "ownershipTransferredAt": { "type": "string", "format": "date-time" },
+        "suspensionReason": { "type": "string", "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "registrationId": { "type": "string", "maxLength": 128 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "suspendedBy": { "type": "string", "maxLength": 128 },
+        "suspendedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "area", "city", "address", "totalRooms", "occupiedRooms", "active", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ResidenceRegistration": {
+      "title": "ResidenceRegistration",
+      "description": "Public residence onboarding application reviewed by KaaLink Platform Administrators.",
+      "type": "object",
+      "properties": {
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerPhone": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "ownerRoleTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "residenceName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "propertyType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "address": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "locationNotes": { "type": "string", "maxLength": 300 },
+        "contactPhone": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "contactEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "buildingCount": { "type": "integer" },
+        "buildings": { "type": "array" },
+        "approximateRooms": { "type": "integer" },
+        "totalBedCapacity": { "type": "integer" },
+        "facilities": { "type": "array" },
+        "description": { "type": "string", "minLength": 15, "maxLength": 1000 },
+        "supportingInfo": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "supportingDocUrls": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended", "info_requested"] },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 80 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "rejectedAt": { "type": "string", "format": "date-time" },
+        "reviewNotes": { "type": "string", "maxLength": 600 },
+        "approvedResidenceId": { "type": "string", "maxLength": 128 },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicantUid", "applicantEmail", "ownerName", "ownerPhone", "ownerRoleTitle", "residenceName", "propertyType", "area", "city", "address", "contactPhone", "contactEmail", "buildingCount", "buildings", "approximateRooms", "totalBedCapacity", "facilities", "description", "supportingInfo", "status", "history", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Room unit belonging to a residence.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "block": { "type": "string", "maxLength": 32 },
+        "floor": { "type": "string", "maxLength": 24 },
+        "roomType": { "type": "string", "enum": ["Single Studio", "Shared Twin", "Ensuite", "Bedsitter"] },
+        "capacity": { "type": "integer" },
+        "occupiedCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Available", "Occupied", "Maintenance"] },
+        "monthlyRentKes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "roomNumber", "roomType", "capacity", "occupiedCount", "status", "createdAt", "updatedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Student residence membership keyed deterministically by {residenceId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceName": { "type": "string", "maxLength": 120 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "studentUniversity": { "type": "string", "maxLength": 120 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "roomNumber": { "type": "string", "maxLength": 24 },
+        "inviteCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "residenceId", "studentName", "status", "createdAt", "updatedAt"]
+    },
+    "InvitationCode": {
+      "title": "InvitationCode",
+      "description": "Residence invitation code keyed by uppercase code string.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceName": { "type": "string", "maxLength": 120 },
+        "maxUses": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "residenceId", "residenceName", "maxUses", "usesCount", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Trusted staff assignment keyed deterministically by {residenceId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "staffEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["caretaker", "residence_admin", "residence_owner"] },
+        "active": { "type": "boolean" },
+        "canPreviewStudent": { "type": "boolean" },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "residenceId", "displayName", "role", "active", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official management notice published to a residence.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["General", "Utilities", "Security", "Events", "Urgent"] },
+        "pinned": { "type": "boolean" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["caretaker", "residence_admin", "residence_owner", "platform_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "title", "body", "category", "pinned", "authorUid", "authorName", "authorRole", "createdAt", "updatedAt"]
+    },
+    "MaintenanceRequest": {
+      "title": "MaintenanceRequest",
+      "description": "FixIt maintenance ticket submitted by an approved resident.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "category": { "type": "string", "enum": ["Plumbing", "Electrical", "Wi-Fi & Network", "Furniture & Locks", "Cleaning", "Other"] },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "priority": { "type": "string", "enum": ["Low", "Normal", "High", "Urgent"] },
+        "status": { "type": "string", "enum": ["Submitted", "Under Review", "In Progress", "Resolved", "Withdrawn"] },
+        "photoUrls": { "type": "array" },
+        "assignedStaffUid": { "type": "string", "maxLength": 128 },
+        "assignedStaffName": { "type": "string", "maxLength": 80 },
+        "publicResponse": { "type": "string", "maxLength": 600 },
+        "studentConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "uid", "studentName", "roomNumber", "category", "title", "description", "priority", "status", "studentConfirmed", "createdAt", "updatedAt"]
+    },
+    "MaintenanceUpdate": {
+      "title": "MaintenanceUpdate",
+      "description": "Timeline update or internal staff note on a FixIt ticket.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["student", "caretaker", "residence_admin", "residence_owner", "platform_admin"] },
+        "message": { "type": "string", "minLength": 2, "maxLength": 800 },
+        "statusTo": { "type": "string", "enum": ["Submitted", "Under Review", "In Progress", "Resolved", "Withdrawn"] },
+        "isInternal": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "residenceId", "authorUid", "authorName", "authorRole", "message", "isInternal", "createdAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Residence community discussion post supporting named, anonymous, and management posts.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRoom": { "type": "string", "maxLength": 24 },
+        "isAnonymous": { "type": "boolean" },
+        "authorType": { "type": "string", "enum": ["student", "anonymous", "management", "deleted"] },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 3, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["Discussion", "Study Group", "Marketplace", "Lost & Found", "Question"] },
+        "pinned": { "type": "boolean" },
+        "reportedCount": { "type": "integer" },
+        "hiddenByMod": { "type": "boolean" },
+        "directedToFixIt": { "type": "boolean" },
+        "fixItTicketId": { "type": "string", "maxLength": 128 },
+        "fixItNote": { "type": "string", "maxLength": 300 },
+        "commentsCount": { "type": "integer" },
+        "reactionsCount": { "type": "integer" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "authorUid", "authorName", "title", "body", "category", "pinned", "reportedCount", "hiddenByMod", "commentsCount", "reactionsCount", "createdAt", "updatedAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Threaded reply or comment on a community post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["student", "caretaker", "residence_admin", "residence_owner", "platform_admin"] },
+        "isAnonymous": { "type": "boolean" },
+        "authorType": { "type": "string", "enum": ["student", "anonymous", "management", "deleted"] },
+        "reportedCount": { "type": "integer" },
+        "hiddenByMod": { "type": "boolean" },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "residenceId", "authorUid", "authorName", "authorRole", "body", "createdAt", "updatedAt"]
+    },
+    "CommunityAuthorRecord": {
+      "title": "CommunityAuthorRecord",
+      "description": "Protected real author identity mapping for anonymous posts/comments; readable only by original author and authorised residence owners/admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["post", "comment"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRoom": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetId", "residenceId", "authorUid", "authorName", "createdAt"]
+    },
+    "CommunityModerationState": {
+      "title": "CommunityModerationState",
+      "description": "Per-residence resident warning and community posting restriction state keyed by {residenceId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "warningCount": { "type": "integer" },
+        "lastWarningNote": { "type": "string", "maxLength": 300 },
+        "restrictedUntil": { "type": "string", "format": "date-time" },
+        "isMutedPermanently": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "residenceId", "uid", "warningCount", "updatedBy", "updatedAt"]
+    },
+    "AccountDeletionRequest": {
+      "title": "AccountDeletionRequest",
+      "description": "Immutable account deletion audit and sole-owner check log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userRoleAtDeletion": { "type": "string", "maxLength": 48 },
+        "status": { "type": "string", "enum": ["completed", "blocked_sole_owner"] },
+        "blockingResidenceIds": { "type": "array" },
+        "anonymisedItemsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "userRoleAtDeletion", "status", "createdAt"]
+    },
+    "Reaction": {
+      "title": "Reaction",
+      "description": "User reaction keyed deterministically by {postId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["like", "helpful", "celebrate"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "residenceId", "uid", "type", "createdAt"]
+    },
+    "Delivery": {
+      "title": "Delivery",
+      "description": "Parcel or delivery record for a resident.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "courier": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "trackingRef": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["Awaiting Collection", "Collected"] },
+        "loggedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loggedByName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "collectedConfirmedByResident": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "residentUid", "residentName", "roomNumber", "courier", "description", "status", "loggedByUid", "loggedByName", "collectedConfirmedByResident", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification addressed to a specific user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "residenceId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["announcement", "maintenance", "delivery", "membership", "community", "platform"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 360 },
+        "link": { "type": "string", "maxLength": 160 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "type", "title", "body", "read", "createdAt", "updatedAt"]
+    },
+    "ResidenceSettings": {
+      "title": "ResidenceSettings",
+      "description": "Operational information, Wi-Fi details, contacts, rules, schedules, and facilities for a residence.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wifiSsid": { "type": "string", "maxLength": 64 },
+        "wifiPasswordHint": { "type": "string", "maxLength": 120 },
+        "wifiScheduleNote": { "type": "string", "maxLength": 240 },
+        "caretakerName": { "type": "string", "maxLength": 80 },
+        "caretakerPhone": { "type": "string", "maxLength": 32 },
+        "securityPhone": { "type": "string", "maxLength": 32 },
+        "officeHours": { "type": "string", "maxLength": 120 },
+        "rules": { "type": "array" },
+        "facilities": { "type": "array" },
+        "schedules": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "wifiSsid", "caretakerName", "caretakerPhone", "securityPhone", "officeHours", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable platform & residence audit log entry.",
+      "type": "object",
+      "properties": {
+        "residenceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetCollection": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["residenceId", "actorUid", "actorName", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public/residence-scoped user display profiles."
+    },
+    "/userPrivate/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII and notification preferences."
+    },
+    "/platformAdmins/{userId}": {
+      "schema": { "$ref": "#/entities/PlatformAdmin" },
+      "description": "Platform administrator grants."
+    },
+    "/residences/{residenceId}": {
+      "schema": { "$ref": "#/entities/Residence" },
+      "description": "Student residences and hostels."
+    },
+    "/residenceRegistrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/ResidenceRegistration" },
+      "description": "Pending and historical public residence onboarding registrations."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Residence room inventory."
+    },
+    "/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "Student residence memberships ({residenceId}_{uid})."
+    },
+    "/invitationCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/InvitationCode" },
+      "description": "Residence invitation codes."
+    },
+    "/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff roles per residence ({residenceId}_{uid})."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Official management announcements."
+    },
+    "/maintenanceRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/MaintenanceRequest" },
+      "description": "FixIt maintenance requests."
+    },
+    "/maintenanceUpdates/{updateId}": {
+      "schema": { "$ref": "#/entities/MaintenanceUpdate" },
+      "description": "Timeline updates and internal staff notes for FixIt requests."
+    },
+    "/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Student community discussion posts."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Threaded comments on community posts."
+    },
+    "/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/Reaction" },
+      "description": "User reactions to community posts ({postId}_{uid})."
+    },
+    "/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/Delivery" },
+      "description": "Parcel and delivery logs."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User in-app notifications."
+    },
+    "/residenceSettings/{residenceId}": {
+      "schema": { "$ref": "#/entities/ResidenceSettings" },
+      "description": "Wi-Fi, contacts, rules, facilities, and schedules per residence."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only operational and platform governance audit logs."
+    },
+    "/communityAuthorRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/CommunityAuthorRecord" },
+      "description": "Isolated real author mapping for anonymous community posts and comments."
+    },
+    "/communityModerationStates/{stateId}": {
+      "schema": { "$ref": "#/entities/CommunityModerationState" },
+      "description": "Per-residence resident moderation warnings and posting restrictions."
+    },
+    "/accountDeletionRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRequest" },
+      "description": "Self-service account deletion verification and completion logs."
+    }
+  }
+}
